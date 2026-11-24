@@ -255,3 +255,23 @@ def test_monto_grande_correcto_no_se_toca():
     a = parsear_acto("Licitación Pública / Preadjudicación N° 1/MIGC/24", PENITENCIARIO)
     assert a.monto_total == 96_984_788_780
     assert a.monto_origen == "texto"
+
+
+@pytest.mark.parametrize("texto,monto", [
+    ("Licitación Pública N° 401-0001-LPU25\nPresupuesto oficial: $ 13.617.422,78 (pesos trece millones seiscientos "
+     "diecisiete mil\ncuatrocientos veintidós con setenta y ocho centavos)\nFecha de apertura: 3 de marzo", 13617422.78),
+    ("Licitación Pública N° 401-0001-LPU25\nPresupuesto Oficial: pesos doscientos cuarenta y seis millones con 00/100\n"
+     "($246.000.000,00.-).\nConsulta y retiro de Pliegos: en BAC", 246000000.0),
+    ("Licitación Pública N° 401-0001-LPU25\nse llama a licitación fijándose como\npresupuesto oficial la suma total "
+     "de pesos noventa y seis mil con 00/100 ($96.000,00),\npara la contratación del servicio", 96000.0),
+])
+def test_presupuesto_oficial_del_llamado(texto, monto):
+    a = parsear_acto("Licitación Pública / Llamado N° 1/25", texto)
+    assert a.etapa == "llamado"
+    assert a.monto_total == pytest.approx(monto) and a.moneda == "ARS" and a.monto_origen == "presupuesto_oficial"
+
+
+def test_presupuesto_oficial_no_se_usa_fuera_del_llamado():
+    a = parsear_acto("Licitación Pública / Prórroga N° 1/25", "Licitación Pública N° 401-0001-LPU25\nSe prorroga la apertura.\n"
+                     "Presupuesto oficial: $ 1.000.000,00")
+    assert a.monto_origen != "presupuesto_oficial"

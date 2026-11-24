@@ -68,7 +68,7 @@ function descActo(a: Acto, firmas: Firma[]): string {
   };
   switch (a.etapa) {
     case "llamado":
-      return `Publicación del llamado.${m ? ` Monto informado: ${m}.` : " Presupuesto oficial no informado en el texto."}`;
+      return `Publicación del llamado.${m ? ` Presupuesto oficial: ${m}.` : " Presupuesto oficial no informado en el texto."}`;
     case "apertura":
       return a.n_ofertas ? `${entero(a.n_ofertas)} ${a.n_ofertas === 1 ? "oferta" : "ofertas"}.` : "Acta de apertura. La cantidad de ofertas no figura en el texto.";
     case "preadjudicacion":

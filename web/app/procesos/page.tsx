@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Marco from "@/components/Marco";
 import { Conf, Fuente, Monto, Paginacion, Senal } from "@/components/ui";
-import { buscarActos, obtenerCobertura, obtenerOrganismosOpciones, type FilaBusqueda } from "@/lib/datos";
+import { buscarActos, obtenerCobertura, obtenerOrganismosOpciones, opcionesJurisdicciones, opcionesRubros, type FilaBusqueda } from "@/lib/datos";
 import { aQuery, hayFiltros, parsearFiltros, POR_PAGINA, type Filtros, type Params } from "@/lib/busqueda";
 import { etapa, GRUPOS_ETAPA, GRUPOS_PROC, procedimiento } from "@/lib/catalogo";
 import { entero, fecha, monto, recortar, suavizarMayusculas } from "@/lib/formato";
@@ -42,6 +42,7 @@ function notaMonto(r: FilaBusqueda): string {
   if (!r.monto_total) return r.etapa === "llamado" ? "no publicado en el llamado" : "no identificado";
   if (r.monto_dudoso) return `${r.moneda ?? "ARS"} · improbable, no se suma`;
   if (r.monto_fuente === "llm") return `${r.moneda ?? "ARS"} · completado con IA`;
+  if (r.monto_origen === "presupuesto_oficial") return `${r.moneda ?? "ARS"} · presupuesto oficial`;
   return `${r.moneda ?? "ARS"} · ${r.monto_origen === "suma_firmas" ? "estimado" : "exacto"}`;
 }
 
@@ -67,7 +68,21 @@ function Chk({ name, value, checked, children }: { name: string; value: string; 
   );
 }
 
-function FormFiltros({ f, organismos }: { f: Filtros; organismos: { id: string; nombre: string }[] }) {
+type OpcionRubro = { categoria: string; subcategoria: string | null; procesos: number };
+
+function FormFiltros({
+  f,
+  organismos,
+  jurisdicciones,
+  rubros,
+}: {
+  f: Filtros;
+  organismos: { id: string; nombre: string }[];
+  jurisdicciones: { nombre: string }[];
+  rubros: OpcionRubro[];
+}) {
+  const cats = rubros.filter((r) => r.subcategoria === null);
+  const subs = rubros.filter((r) => r.subcategoria !== null && (!f.cat || r.categoria === f.cat));
   const todas = (arr: string[], v: string) => arr.length === 0 || arr.includes(v);
   return (
     <form action="/procesos" className="filtros" aria-label="Filtros">
@@ -91,7 +106,42 @@ function FormFiltros({ f, organismos }: { f: Filtros; organismos: { id: string; 
         </label>
       </div>
       <label className="field">
-        Organismo
+        Jurisdicción
+        <select name="jur" defaultValue={f.jur ?? ""}>
+          <option value="">Todas</option>
+          {jurisdicciones.map((j) => (
+            <option key={j.nombre} value={j.nombre}>
+              {recortar(j.nombre, 60)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        Rubro
+        <select name="cat" defaultValue={f.cat ?? ""}>
+          <option value="">Todos</option>
+          {cats.map((c) => (
+            <option key={c.categoria} value={c.categoria}>
+              {c.categoria}
+            </option>
+          ))}
+        </select>
+      </label>
+      {subs.length ? (
+        <label className="field">
+          Subcategoría
+          <select name="sub" defaultValue={f.sub ?? ""}>
+            <option value="">Todas</option>
+            {subs.map((c) => (
+              <option key={`${c.categoria}|${c.subcategoria}`} value={c.subcategoria!}>
+                {f.cat ? c.subcategoria : `${c.categoria} › ${c.subcategoria}`}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <label className="field">
+        Unidad de compra
         <select name="org" defaultValue={f.org ?? ""}>
           <option value="">Todos</option>
           {organismos.map((o) => (
@@ -158,10 +208,16 @@ function FormFiltros({ f, organismos }: { f: Filtros; organismos: { id: string; 
 export default async function Buscador({ searchParams }: { searchParams: Promise<Params> }) {
   const sp = await searchParams;
   const f = parsearFiltros(sp);
-  const [{ filas, resumen }, organismos, cob] = await Promise.all([buscarActos(f), obtenerOrganismosOpciones(), obtenerCobertura()]);
+  const [{ filas, resumen }, organismos, cob, jurisdicciones, rubros] = await Promise.all([
+    buscarActos(f),
+    obtenerOrganismosOpciones(),
+    obtenerCobertura(),
+    opcionesJurisdicciones(),
+    opcionesRubros(),
+  ]);
   const base = { ...f, pagina: 1 };
   const filtrosActivos = hayFiltros(f);
-  const nFiltros = [f.desde || f.hasta, f.org, f.cuit, f.etapas.length, f.procs.length, f.moneda, f.montoMin !== null, f.conSenal, f.senal, f.conf.length].filter(Boolean).length;
+  const nFiltros = [f.desde || f.hasta, f.org, f.jur, f.cat, f.sub, f.cuit, f.etapas.length, f.procs.length, f.moneda, f.montoMin !== null, f.conSenal, f.senal, f.conf.length].filter(Boolean).length;
   const orgNombre = f.org ? organismos.find((o) => o.id === f.org)?.nombre : null;
   const fueraDeCobertura = (f.desde && f.desde > cob.ultima) || (f.hasta && f.hasta < cob.primera);
   const csv = `/procesos/exportar${aQuery(base) ? "?" + aQuery(base) : ""}`;
@@ -177,6 +233,9 @@ export default async function Buscador({ searchParams }: { searchParams: Promise
           </label>
           <input id="q" name="q" type="search" defaultValue={f.q} placeholder="Objeto, código, expediente, empresa o CUIT" />
           {f.org ? <input type="hidden" name="org" value={f.org} /> : null}
+          {f.jur ? <input type="hidden" name="jur" value={f.jur} /> : null}
+          {f.cat ? <input type="hidden" name="cat" value={f.cat} /> : null}
+          {f.sub ? <input type="hidden" name="sub" value={f.sub} /> : null}
           <button type="submit" className="btn">
             Buscar
           </button>
@@ -187,7 +246,7 @@ export default async function Buscador({ searchParams }: { searchParams: Promise
       </section>
 
       <div className="fila" style={{ gap: 32, alignItems: "flex-start" }}>
-        <FormFiltros f={f} organismos={organismos} />
+        <FormFiltros f={f} organismos={organismos} jurisdicciones={jurisdicciones} rubros={rubros} />
         <details className="filtros-movil" style={{ width: "100%" }}>
           <summary className="fila">
             <span className="btn sec chico">Filtros{nFiltros ? ` · ${nFiltros}` : ""}</span>
@@ -198,7 +257,7 @@ export default async function Buscador({ searchParams }: { searchParams: Promise
               </span>
             ) : null}
           </summary>
-          <FormFiltros f={f} organismos={organismos} />
+          <FormFiltros f={f} organismos={organismos} jurisdicciones={jurisdicciones} rubros={rubros} />
         </details>
 
         <section className="resultados" aria-labelledby="res-h" aria-live="polite">

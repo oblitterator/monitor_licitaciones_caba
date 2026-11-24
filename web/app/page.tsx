@@ -4,7 +4,7 @@ import { Conf, Fuente, IconoInfo, Kpi, Monto, Senal, SelectorPesos } from "@/com
 import {
   obtenerCobertura,
   obtenerKpis,
-  obtenerRankingOrganismos,
+  obtenerRankingJurisdicciones,
   obtenerRankingProveedores,
   obtenerSenalesRecientes,
   obtenerUltimoBoletin,
@@ -14,7 +14,7 @@ import { cuit, entero, fecha, fechaConDia, fechaCorta, monto, porcentaje, recort
 import { estadoAnios } from "@/lib/cobertura";
 import { parsearPeriodo, queryPeriodo } from "@/lib/periodo";
 import type { Params } from "@/lib/busqueda";
-import { rutaOrganismo, rutaProceso, rutaProveedor } from "@/lib/sitio";
+import { rutaJurisdiccion, rutaProceso, rutaProveedor } from "@/lib/sitio";
 import { textoCaso } from "@/lib/textos-senal";
 
 const GRUPOS_HOY: { id: string; label: string; etapas: string[] }[] = [
@@ -67,7 +67,7 @@ export default async function Inicio({ searchParams }: { searchParams: Promise<P
     obtenerKpis(per.desde, per.hasta, constantes),
     obtenerUltimoBoletin(per.hasta < cob.ultima ? per.hasta : cob.ultima),
     obtenerSenalesRecientes(per.hasta < cob.ultima ? per.hasta : cob.ultima, 3),
-    obtenerRankingOrganismos(per.desde, per.hasta, constantes, 5),
+    obtenerRankingJurisdicciones(per.desde, per.hasta, constantes, 6),
     obtenerRankingProveedores(per.desde, per.hasta, constantes, 5),
   ]);
 
@@ -282,7 +282,7 @@ export default async function Inicio({ searchParams }: { searchParams: Promise<P
                 <thead>
                   <tr>
                     <th style={{ width: 28 }}>#</th>
-                    <th>Organismo</th>
+                    <th>Jurisdicción</th>
                     <th className="r">Adjudicado</th>
                     <th style={{ width: "30%" }}>Participación</th>
                   </tr>
@@ -294,11 +294,12 @@ export default async function Inicio({ searchParams }: { searchParams: Promise<P
                         {i + 1}
                       </td>
                       <td>
-                        <Link href={rutaOrganismo(r.id)} className="enlace-fila">
+                        <Link href={rutaJurisdiccion(r.id)} className="enlace-fila">
                           {r.nombre}
                         </Link>
                         <div className="note" style={{ fontSize: 12 }}>
                           {entero(r.procesos)} {r.procesos === 1 ? "proceso adjudicado" : "procesos adjudicados"}
+                          {r.sub ? ` · ${entero(Number(r.sub))} ${r.sub === "1" ? "unidad de compra" : "unidades de compra"}` : ""}
                         </div>
                       </td>
                       <td className="r num fw6 nowrap">{monto(r.monto, "ARS")}</td>
@@ -319,7 +320,7 @@ export default async function Inicio({ searchParams }: { searchParams: Promise<P
             </div>
           )}
           <p className="note m0">
-            Cada unidad operativa de compras se cuenta por separado: el Boletín no informa a qué ministerio pertenece cada una. <Link href="/organismos">Todos los organismos</Link>
+            Incluye todas las unidades de compra (hospitales, direcciones, agencias) de cada ministerio o secretaría. <Link href="/organismos">Todas las jurisdicciones</Link> · <Link href="/que-se-compra">Qué se compra</Link>
           </p>
         </div>
         <div className="col g14" style={{ minWidth: 0 }}>

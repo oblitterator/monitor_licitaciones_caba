@@ -14,6 +14,9 @@ export type Filtros = {
   desde: string | null; // aaaa-mm-dd
   hasta: string | null;
   org: string | null;
+  jur: string | null; // jurisdicción (ministerio o secretaría)
+  cat: string | null; // categoría de lo que se compra
+  sub: string | null; // subcategoría (hoy solo Salud tiene)
   cuit: string | null;
   etapas: string[]; // ids de GRUPOS_ETAPA; vacío = todas
   procs: string[]; // ids de GRUPOS_PROC + "otros"; vacío = todos
@@ -72,6 +75,9 @@ export function parsearFiltros(p: Params): Filtros {
     desde: parsearFecha(uno(p.desde)),
     hasta: parsearFecha(uno(p.hasta)),
     org: uno(p.org) || null,
+    jur: uno(p.jur).slice(0, 200) || null,
+    cat: uno(p.cat).slice(0, 200) || null,
+    sub: uno(p.sub).slice(0, 200) || null,
     cuit: parsearCuit(uno(p.cuit)),
     // marcar todas las opciones equivale a no filtrar
     etapas: etapas.length === ETAPAS_VALIDAS.size ? [] : [...new Set(etapas)],
@@ -94,6 +100,9 @@ export function aQuery(f: Partial<Filtros>, cambios: Partial<Filtros> = {}): str
   if (x.desde) u.set("desde", x.desde);
   if (x.hasta) u.set("hasta", x.hasta);
   if (x.org) u.set("org", x.org);
+  if (x.jur) u.set("jur", x.jur);
+  if (x.cat) u.set("cat", x.cat);
+  if (x.sub) u.set("sub", x.sub);
   if (x.cuit) u.set("cuit", x.cuit);
   for (const e of x.etapas ?? []) u.append("etapa", e);
   for (const e of x.procs ?? []) u.append("proc", e);
@@ -109,7 +118,7 @@ export function aQuery(f: Partial<Filtros>, cambios: Partial<Filtros> = {}): str
 
 export function hayFiltros(f: Filtros): boolean {
   return Boolean(
-    f.desde || f.hasta || f.org || f.cuit || f.etapas.length || f.procs.length || f.moneda ||
+    f.desde || f.hasta || f.org || f.jur || f.cat || f.sub || f.cuit || f.etapas.length || f.procs.length || f.moneda ||
       f.montoMin !== null || f.conSenal || f.senal || f.conf.length,
   );
 }
@@ -153,6 +162,9 @@ export function construirWhere(f: Filtros): Consulta {
   if (f.desde) cond.push(`b.fecha_publicacion >= ${p(f.desde)}::date`);
   if (f.hasta) cond.push(`b.fecha_publicacion <= ${p(f.hasta)}::date`);
   if (f.org) cond.push(`b.organismo_id = ${p(f.org)}`);
+  if (f.jur) cond.push(`b.jurisdiccion = ${p(f.jur)}`);
+  if (f.cat) cond.push(`b.categoria = ${p(f.cat)}`);
+  if (f.sub) cond.push(`b.subcategoria = ${p(f.sub)}`);
   if (f.cuit) cond.push(`b.cuits @> array[${p(f.cuit)}::bigint]`);
   if (f.etapas.length) {
     const etapas = GRUPOS_ETAPA.filter((g) => f.etapas.includes(g.id)).flatMap((g) => [...g.etapas]);

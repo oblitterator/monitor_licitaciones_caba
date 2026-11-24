@@ -25,6 +25,7 @@ export async function GET(req: Request) {
     ["monto", (r) => r.monto_total],
     ["moneda", (r) => r.moneda],
     ["monto_estimado", (r) => (r.monto_origen === "suma_firmas" ? "si" : "no")],
+    ["monto_es_presupuesto_oficial", (r) => (r.monto_origen === "presupuesto_oficial" ? "si" : "no")],
     ["monto_dudoso", (r) => (r.monto_dudoso ? "si" : "no")],
     ["monto_fuente", (r) => r.monto_fuente],
     ["confianza", (r) => r.confianza],

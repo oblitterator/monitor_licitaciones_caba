@@ -7,7 +7,10 @@ export function urlSitio(): string {
 }
 
 /** Codifica un código de proceso para la ruta /procesos/[...codigo] (los SIGAF llevan "/"). */
-export function rutaProceso(codigo: string): string {
+// Acepta null: algunas señales (domicilio compartido) salen de actos sin código de proceso;
+// en ese caso se manda al buscador en vez de romper la página.
+export function rutaProceso(codigo: string | null | undefined): string {
+  if (!codigo) return "/procesos";
   return "/procesos/" + codigo.split("/").map(encodeURIComponent).join("/");
 }
 
@@ -17,4 +20,12 @@ export function rutaOrganismo(id: string): string {
 
 export function rutaProveedor(cuit: string | number): string {
   return "/proveedores/" + String(cuit);
+}
+
+export function rutaJurisdiccion(nombre: string): string {
+  return "/jurisdicciones/" + encodeURIComponent(nombre);
+}
+
+export function rutaRubro(categoria: string, subcategoria?: string | null): string {
+  return "/que-se-compra/" + encodeURIComponent(categoria) + (subcategoria ? `?sub=${encodeURIComponent(subcategoria)}` : "");
 }

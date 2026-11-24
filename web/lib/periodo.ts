@@ -79,3 +79,12 @@ export function queryPeriodo(p: Partial<Periodo> & { tipo: Periodo["tipo"] }): s
   const s = u.toString();
   return s ? "?" + s : "";
 }
+
+/** Período de las páginas de rubros y jurisdicciones: un año (?anio=) o toda la base. */
+export function periodoRubros(anioQ: string | undefined, primera: string, ultima: string): { anio: number | null; desde: string; hasta: string } {
+  const anio = Number.parseInt(anioQ ?? "", 10);
+  const aPri = Number(primera.slice(0, 4));
+  const aUlt = Number(ultima.slice(0, 4));
+  if (Number.isFinite(anio) && anio >= aPri && anio <= aUlt) return { anio, desde: `${anio}-01-01`, hasta: `${anio}-12-31` };
+  return { anio: null, desde: primera, hasta: ultima };
+}

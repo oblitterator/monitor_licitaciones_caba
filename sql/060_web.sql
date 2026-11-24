@@ -147,6 +147,10 @@ SELECT a.id_norma, a.codigo_proceso, a.codigo_fuente, a.fecha_publicacion, a.eta
        a.monto_total, a.moneda, a.monto_origen, a.monto_fuente, web.monto_dudoso(a.monto_total, a.moneda) AS monto_dudoso,
        a.confianza, a.url_norma, a.nombre_norma, a.n_ofertas, a.unica_oferta,
        coalesce(s.senales, '{}') AS senales,
+       coalesce(p.jurisdiccion, u.jurisdiccion) AS jurisdiccion,
+       -- la categoría es la del proceso (así el llamado hereda la de su adjudicación); si no hay proceso, la del acto
+       coalesce(p.categoria, ba.categoria) AS categoria,
+       CASE WHEN p.categoria IS NOT NULL THEN p.subcategoria ELSE ba.subcategoria END AS subcategoria,
        coalesce(fp.cuits, fa.cuits, '{}') AS cuits,
        setweight(to_tsvector('spanish', coalesce(a.objeto, p.objeto, '')), 'A') ||
        setweight(to_tsvector('simple', coalesce(a.codigo_proceso, '') || ' ' || coalesce(a.expediente, '')), 'A') ||
@@ -154,6 +158,8 @@ SELECT a.id_norma, a.codigo_proceso, a.codigo_fuente, a.fecha_publicacion, a.eta
        setweight(to_tsvector('spanish', coalesce(a.organismo, '') || ' ' || coalesce(a.nombre_norma, '')), 'C') AS doc
 FROM analitica.acto_consolidado a
 LEFT JOIN analitica.proceso p ON p.codigo_proceso = a.codigo_proceso
+LEFT JOIN bo.acto ba ON ba.id_norma = a.id_norma
+LEFT JOIN ref.unidad u ON u.clave = a.organismo_id
 LEFT JOIN firmas_proc fp ON fp.codigo_proceso = a.codigo_proceso
 LEFT JOIN firmas_acto fa ON fa.id_norma = a.id_norma
 LEFT JOIN sen s ON s.codigo_proceso = a.codigo_proceso;
@@ -164,6 +170,8 @@ CREATE INDEX acto_busqueda_cuits_idx     ON web.acto_busqueda USING gin (cuits);
 CREATE INDEX acto_busqueda_fecha_idx     ON web.acto_busqueda (fecha_publicacion DESC, id_norma DESC);
 CREATE INDEX acto_busqueda_proc_idx      ON web.acto_busqueda (codigo_proceso);
 CREATE INDEX acto_busqueda_org_idx       ON web.acto_busqueda (organismo_id);
+CREATE INDEX acto_busqueda_jur_idx       ON web.acto_busqueda (jurisdiccion);
+CREATE INDEX acto_busqueda_cat_idx       ON web.acto_busqueda (categoria, subcategoria);
 
 -- Refresco después de cada ingesta (lo puede correr el usuario de la ingesta)
 CREATE FUNCTION web.refrescar() RETURNS void LANGUAGE plpgsql AS $$

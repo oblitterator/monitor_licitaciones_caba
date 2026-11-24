@@ -31,7 +31,16 @@ FROM ref.ipc i;
 -- Un registro por proceso de compra (código BAC o SIGAF)
 -- ---------------------------------------------------------------------
 CREATE VIEW analitica.proceso AS
-WITH a AS (SELECT * FROM analitica.acto_v WHERE codigo_proceso IS NOT NULL)
+WITH a AS (SELECT * FROM analitica.acto_v WHERE codigo_proceso IS NOT NULL),
+-- categoría del proceso = la más frecuente entre sus actos; la subcategoría se elige SOLO entre los
+-- actos de esa categoría (si se calculan por separado salen pares imposibles, p. ej. Alimentación / Medicamentos)
+cat AS (SELECT codigo_proceso, mode() WITHIN GROUP (ORDER BY categoria) AS categoria FROM a GROUP BY 1),
+cs AS (
+  SELECT cat.codigo_proceso, cat.categoria,
+         mode() WITHIN GROUP (ORDER BY a.subcategoria) FILTER (WHERE a.categoria = cat.categoria) AS subcategoria
+  FROM cat JOIN a USING (codigo_proceso)
+  GROUP BY 1, 2
+)
 SELECT
   codigo_proceso,
   max(uoa)                                   AS uoa,
@@ -42,8 +51,8 @@ SELECT
   mode() WITHIN GROUP (ORDER BY jurisdiccion) AS jurisdiccion,
   mode() WITHIN GROUP (ORDER BY poder)        AS poder,
   (array_agg(objeto ORDER BY fecha_publicacion) FILTER (WHERE objeto IS NOT NULL))[1] AS objeto,
-  mode() WITHIN GROUP (ORDER BY categoria)    AS categoria,
-  mode() WITHIN GROUP (ORDER BY subcategoria) AS subcategoria,
+  max(cs.categoria)                          AS categoria,
+  max(cs.subcategoria)                       AS subcategoria,
   bool_or(datos_paciente)                    AS datos_paciente,
   min(fecha_publicacion) FILTER (WHERE etapa = 'llamado')          AS fecha_llamado,
   max(fecha_publicacion) FILTER (WHERE etapa = 'preadjudicacion')  AS fecha_preadjudicacion,
@@ -65,7 +74,7 @@ SELECT
   count(*) FILTER (WHERE etapa LIKE 'circular%')             AS n_circulares,
   count(*) FILTER (WHERE etapa IN ('modificacion','rectificacion')) AS n_modificaciones,
   count(*)                                   AS n_actos
-FROM a
+FROM a LEFT JOIN cs USING (codigo_proceso)
 GROUP BY codigo_proceso;
 
 -- ---------------------------------------------------------------------
@@ -124,10 +133,14 @@ FROM r
 LEFT JOIN analitica.ipc_factor fx ON fx.mes = date_trunc('month', r.fecha_publicacion)::date
 LEFT JOIN LATERAL (
   -- categoría a nivel proceso: la más frecuente entre sus actos (el acto final puede no traer objeto)
-  SELECT mode() WITHIN GROUP (ORDER BY a.categoria)    AS categoria,
-         mode() WITHIN GROUP (ORDER BY a.subcategoria) AS subcategoria,
-         (array_agg(a.objeto ORDER BY a.id_norma) FILTER (WHERE a.objeto IS NOT NULL))[1] AS objeto
-  FROM bo.acto a WHERE a.codigo_proceso = r.codigo_proceso
+  -- la subcategoría se elige solo entre los actos de esa categoría (si no, salen pares imposibles)
+  SELECT c.categoria,
+         (SELECT mode() WITHIN GROUP (ORDER BY a2.subcategoria) FROM bo.acto a2
+           WHERE a2.codigo_proceso = r.codigo_proceso AND a2.categoria = c.categoria) AS subcategoria,
+         c.objeto
+  FROM (SELECT mode() WITHIN GROUP (ORDER BY a.categoria) AS categoria,
+               (array_agg(a.objeto ORDER BY a.id_norma) FILTER (WHERE a.objeto IS NOT NULL))[1] AS objeto
+        FROM bo.acto a WHERE a.codigo_proceso = r.codigo_proceso) c
 ) pc ON true;
 
 -- =====================================================================

@@ -761,6 +761,261 @@ export const obtenerCalidad = cacheado("calidad", async () => {
 });
 
 // ---------------------------------------------------------------------
+// Jurisdicciones (ministerios y secretarías: agrupan las unidades de compra)
+// ---------------------------------------------------------------------
+const montoArs = (extra = "") =>
+  `sum(monto_adjudicado) FILTER (WHERE moneda_adjudicado = 'ARS' AND NOT web.monto_dudoso(monto_adjudicado, 'ARS') ${extra})`;
+const MONTO_ARS = montoArs();
+const SIN_JUR = "(sin jurisdicción)";
+
+export type JurisdiccionFila = { nombre: string; poder: string | null; procesos: number; unidades: number; monto: N; pct: N; ultima: string | null };
+
+export const listarJurisdicciones = cacheado("jurisdicciones", async (q: string, orden: string) => {
+  const params: unknown[] = [];
+  let having = "";
+  if (q.trim()) {
+    params.push("%" + q.trim().replace(/[%_\\]/g, "\\$&") + "%");
+    having = `HAVING jurisdiccion ILIKE $1 OR bool_or(organismo ILIKE $1)`;
+  }
+  const ord = orden === "nombre" ? "nombre ASC" : orden === "procesos" ? "procesos DESC" : "monto DESC NULLS LAST";
+  return consultar<JurisdiccionFila>(
+    `WITH t AS (SELECT ${MONTO_ARS} AS total FROM analitica.proceso)
+     SELECT coalesce(jurisdiccion, '${SIN_JUR}') AS nombre, mode() WITHIN GROUP (ORDER BY poder) AS poder,
+            count(*)::int AS procesos, count(DISTINCT organismo_id)::int AS unidades, ${MONTO_ARS} AS monto,
+            round(100 * ${MONTO_ARS} / nullif((SELECT total FROM t), 0), 1) AS pct,
+            greatest(max(fecha_adjudicacion), max(fecha_preadjudicacion), max(fecha_llamado))::text AS ultima
+     FROM analitica.proceso GROUP BY jurisdiccion ${having} ORDER BY ${ord}, nombre`,
+    params,
+  );
+});
+
+export const obtenerRankingJurisdicciones = cacheado(
+  "ranking-jur",
+  async (desde: string, hasta: string, constantes: boolean, n: number) => {
+    const m = factor("monto_adjudicado", "fecha_adjudicacion", constantes);
+    return consultar<FilaRanking>(
+      `WITH b AS (
+         SELECT coalesce(jurisdiccion, '${SIN_JUR}') AS id, organismo_id, ${m} AS monto
+         FROM analitica.proceso
+         WHERE fecha_adjudicacion BETWEEN $1::date AND $2::date AND moneda_adjudicado = 'ARS'
+           AND monto_adjudicado IS NOT NULL AND NOT web.monto_dudoso(monto_adjudicado, 'ARS')
+       ), t AS (SELECT sum(monto) AS total FROM b)
+       SELECT id, id AS nombre, count(*)::int AS procesos, sum(monto) AS monto,
+              round(100 * sum(monto) / nullif((SELECT total FROM t), 0), 1) AS pct,
+              count(DISTINCT organismo_id)::text AS sub
+       FROM b GROUP BY id ORDER BY sum(monto) DESC NULLS LAST LIMIT $3`,
+      [desde, hasta, n],
+    );
+  },
+);
+
+/** Condición sobre analitica.proceso para una jurisdicción (la fila "sin jurisdicción" es NULL). */
+const condJur = (param: string) => `coalesce(jurisdiccion, '${SIN_JUR}') = ${param}`;
+
+export const obtenerJurisdiccion = cacheado("jurisdiccion", async (nombre: string, anioPedido: number | null) => {
+  const resumen = await consultarUna<{ procesos: number; unidades: number; monto: N; unica: number; con_dato: number; poder: string | null }>(
+    `SELECT count(*)::int AS procesos, count(DISTINCT organismo_id)::int AS unidades, ${MONTO_ARS} AS monto,
+            count(*) FILTER (WHERE unica_oferta)::int AS unica, count(*) FILTER (WHERE unica_oferta IS NOT NULL)::int AS con_dato,
+            mode() WITHIN GROUP (ORDER BY poder) AS poder
+     FROM analitica.proceso WHERE ${condJur("$1")}`,
+    [nombre],
+  );
+  if (!resumen || resumen.procesos === 0) return null;
+  const anios = await consultar<{ anio: number; monto: N; procesos: number }>(
+    `SELECT extract(year FROM fecha_adjudicacion)::int AS anio, ${MONTO_ARS} AS monto, count(*)::int AS procesos
+     FROM analitica.proceso WHERE ${condJur("$1")} AND fecha_adjudicacion IS NOT NULL GROUP BY 1 ORDER BY 1`,
+    [nombre],
+  );
+  const conDatos = anios.map((a) => a.anio);
+  const anio = anioPedido && conDatos.includes(anioPedido) ? anioPedido : null; // null = todo el período
+  const filtroAnio = anio ? `AND extract(year FROM fecha_adjudicacion) = ${Number(anio)}` : "";
+  const [unidades, proveedores, rubros] = await Promise.all([
+    consultar<{ id: string; nombre: string | null; procesos: number; monto: N; pct: N }>(
+      `WITH b AS (SELECT * FROM analitica.proceso WHERE ${condJur("$1")} AND organismo_id IS NOT NULL),
+            t AS (SELECT ${montoArs(filtroAnio)} AS total FROM b)
+       SELECT organismo_id AS id, mode() WITHIN GROUP (ORDER BY organismo) AS nombre, count(*)::int AS procesos,
+              ${montoArs(filtroAnio)} AS monto,
+              round(100 * ${montoArs(filtroAnio)} / nullif((SELECT total FROM t), 0), 1) AS pct
+       FROM b GROUP BY organismo_id ORDER BY 4 DESC NULLS LAST, 3 DESC LIMIT 25`,
+      [nombre],
+    ),
+    consultar<{ cuit: string; nombre: string | null; monto: N; pct: N; n: number }>(
+      `WITH b AS (
+         SELECT g.cuit, g.monto_asignado AS monto, g.codigo_proceso FROM analitica.ganador g
+         WHERE coalesce(g.jurisdiccion, '${SIN_JUR}') = $1 AND g.moneda = 'ARS' AND g.monto_asignado IS NOT NULL
+           AND NOT web.monto_dudoso(g.monto_asignado, 'ARS') ${anio ? `AND g.anio = ${Number(anio)}` : ""}
+       ), t AS (SELECT sum(monto) AS total FROM b)
+       SELECT b.cuit::text, e.razon_social AS nombre, sum(b.monto) AS monto, count(DISTINCT b.codigo_proceso)::int AS n,
+              round(100 * sum(b.monto) / nullif((SELECT total FROM t), 0), 1) AS pct
+       FROM b LEFT JOIN ref.empresa e ON e.cuit = b.cuit WHERE b.cuit IS NOT NULL
+       GROUP BY b.cuit, e.razon_social ORDER BY sum(b.monto) DESC LIMIT 10`,
+      [nombre],
+    ),
+    consultar<FilaRubro>(
+      `WITH b AS (SELECT * FROM analitica.proceso WHERE ${condJur("$1")} AND fecha_adjudicacion IS NOT NULL ${filtroAnio}),
+            t AS (SELECT ${MONTO_ARS} AS total FROM b)
+       SELECT coalesce(categoria, '${SIN_CAT}') AS nombre, count(*)::int AS procesos, ${MONTO_ARS} AS monto,
+              round(100 * ${MONTO_ARS} / nullif((SELECT total FROM t), 0), 1) AS pct
+       FROM b GROUP BY 1 ORDER BY 3 DESC NULLS LAST`,
+      [nombre],
+    ),
+  ]);
+  return { resumen, anios, anio, unidades, proveedores, rubros };
+});
+
+export const opcionesJurisdicciones = cacheado("jur-opciones", async () =>
+  consultar<{ nombre: string; procesos: number }>(
+    `SELECT jurisdiccion AS nombre, count(*)::int AS procesos FROM analitica.proceso
+     WHERE jurisdiccion IS NOT NULL GROUP BY 1 ORDER BY 1`,
+  ),
+);
+
+// ---------------------------------------------------------------------
+// Qué se compra (categorías y subcategorías)
+// ---------------------------------------------------------------------
+export const SIN_CAT = "Sin clasificar";
+export type FilaRubro = { nombre: string; procesos: number; monto: N; pct: N; subcategorias?: number };
+
+export const listarRubros = cacheado("rubros", async (desde: string, hasta: string) =>
+  consultar<FilaRubro>(
+    `WITH b AS (SELECT * FROM analitica.proceso WHERE fecha_adjudicacion BETWEEN $1::date AND $2::date),
+          t AS (SELECT ${MONTO_ARS} AS total FROM b)
+     SELECT coalesce(categoria, '${SIN_CAT}') AS nombre, count(*)::int AS procesos, ${MONTO_ARS} AS monto,
+            round(100 * ${MONTO_ARS} / nullif((SELECT total FROM t), 0), 1) AS pct,
+            count(DISTINCT subcategoria)::int AS subcategorias
+     FROM b GROUP BY 1 ORDER BY (coalesce(categoria, '${SIN_CAT}') = '${SIN_CAT}'), 3 DESC NULLS LAST`,
+    [desde, hasta],
+  ),
+);
+
+/** Condición sobre analitica.proceso / ganador para una categoría (y subcategoría opcional). */
+function condRubro(cat: string, sub: string | null, params: unknown[], alias = ""): string {
+  const a = alias ? alias + "." : "";
+  params.push(cat);
+  let c = cat === SIN_CAT ? `${a}categoria IS NULL` : `${a}categoria = $${params.length}`;
+  if (cat === SIN_CAT) c += ` AND $${params.length}::text IS NOT NULL`;
+  if (sub) {
+    params.push(sub);
+    c += ` AND ${a}subcategoria = $${params.length}`;
+  }
+  return c;
+}
+
+export const obtenerRubro = cacheado("rubro", async (cat: string, sub: string | null, desde: string, hasta: string) => {
+  // Cada consulta arma sus parámetros: $1 categoría, [$2 subcategoría], después desde y hasta.
+  const armar = (conSub: boolean, alias = "") => {
+    const params: unknown[] = [];
+    const cond = condRubro(cat, conSub ? sub : null, params, alias);
+    params.push(desde, hasta);
+    const d = `$${params.length - 1}::date`;
+    const h = `$${params.length}::date`;
+    return { params, cond, d, h };
+  };
+  const r = armar(true);
+  const resumen = await consultarUna<{ procesos: number; monto: N; unica: number; con_dato: number; proveedores: number }>(
+    `SELECT count(*)::int AS procesos, ${MONTO_ARS} AS monto, count(*) FILTER (WHERE unica_oferta)::int AS unica,
+            count(*) FILTER (WHERE unica_oferta IS NOT NULL)::int AS con_dato,
+            (SELECT count(DISTINCT g.cuit)::int FROM analitica.ganador g JOIN analitica.proceso p USING (codigo_proceso)
+              WHERE ${condRubro(cat, sub, [], "p") /* mismos $n que r.cond */} AND g.cuit IS NOT NULL
+                AND g.fecha_publicacion BETWEEN ${r.d} AND ${r.h}) AS proveedores
+     FROM analitica.proceso WHERE ${r.cond} AND fecha_adjudicacion BETWEEN ${r.d} AND ${r.h}`,
+    r.params,
+  );
+  const pa: unknown[] = [];
+  const anios = await consultar<{ anio: number; monto: N; procesos: number }>(
+    `SELECT extract(year FROM fecha_adjudicacion)::int AS anio, ${MONTO_ARS} AS monto, count(*)::int AS procesos
+     FROM analitica.proceso WHERE ${condRubro(cat, sub, pa)} AND fecha_adjudicacion IS NOT NULL GROUP BY 1 ORDER BY 1`,
+    pa,
+  );
+  const sc = armar(false);
+  const pv = armar(true, "p");
+  const jr = armar(true);
+  const rc = armar(true);
+  const [subcategorias, proveedores, jurisdicciones, recientes] = await Promise.all([
+    consultar<FilaRubro>(
+      `WITH b AS (SELECT * FROM analitica.proceso WHERE ${sc.cond} AND fecha_adjudicacion BETWEEN ${sc.d} AND ${sc.h}),
+            t AS (SELECT ${MONTO_ARS} AS total FROM b)
+       SELECT coalesce(subcategoria, 'Sin subcategoría') AS nombre, count(*)::int AS procesos, ${MONTO_ARS} AS monto,
+              round(100 * ${MONTO_ARS} / nullif((SELECT total FROM t), 0), 1) AS pct
+       FROM b GROUP BY 1 ORDER BY (coalesce(subcategoria, 'Sin subcategoría') = 'Sin subcategoría'), 3 DESC NULLS LAST`,
+      sc.params,
+    ),
+    consultar<{ cuit: string; nombre: string | null; monto: N; pct: N; n: number }>(
+      `WITH b AS (
+         SELECT g.cuit, g.monto_asignado AS monto, g.codigo_proceso FROM analitica.ganador g
+         JOIN analitica.proceso p USING (codigo_proceso)
+         WHERE ${pv.cond} AND g.moneda = 'ARS' AND g.monto_asignado IS NOT NULL
+           AND NOT web.monto_dudoso(g.monto_asignado, 'ARS') AND g.fecha_publicacion BETWEEN ${pv.d} AND ${pv.h}
+       ), t AS (SELECT sum(monto) AS total FROM b)
+       SELECT b.cuit::text, e.razon_social AS nombre, sum(b.monto) AS monto, count(DISTINCT b.codigo_proceso)::int AS n,
+              round(100 * sum(b.monto) / nullif((SELECT total FROM t), 0), 1) AS pct
+       FROM b LEFT JOIN ref.empresa e ON e.cuit = b.cuit WHERE b.cuit IS NOT NULL
+       GROUP BY b.cuit, e.razon_social ORDER BY sum(b.monto) DESC LIMIT 10`,
+      pv.params,
+    ),
+    consultar<FilaRanking>(
+      `WITH b AS (SELECT * FROM analitica.proceso WHERE ${jr.cond} AND fecha_adjudicacion BETWEEN ${jr.d} AND ${jr.h}),
+            t AS (SELECT ${MONTO_ARS} AS total FROM b)
+       SELECT coalesce(jurisdiccion, '${SIN_JUR}') AS id, coalesce(jurisdiccion, '${SIN_JUR}') AS nombre, count(*)::int AS procesos,
+              ${MONTO_ARS} AS monto, round(100 * ${MONTO_ARS} / nullif((SELECT total FROM t), 0), 1) AS pct
+       FROM b GROUP BY 1 ORDER BY 4 DESC NULLS LAST LIMIT 8`,
+      jr.params,
+    ),
+    consultar<{ codigo_proceso: string; objeto: string | null; organismo: string | null; jurisdiccion: string | null; fecha: string; monto: N; moneda: string | null; subcategoria: string | null }>(
+      `SELECT codigo_proceso, objeto, organismo, jurisdiccion, fecha_adjudicacion::text AS fecha,
+              monto_adjudicado AS monto, moneda_adjudicado AS moneda, subcategoria
+       FROM analitica.proceso WHERE ${rc.cond} AND fecha_adjudicacion BETWEEN ${rc.d} AND ${rc.h}
+       ORDER BY CASE WHEN web.monto_dudoso(monto_adjudicado, moneda_adjudicado) THEN NULL ELSE monto_adjudicado END DESC NULLS LAST
+       LIMIT 10`,
+      rc.params,
+    ),
+  ]);
+  return { resumen, anios, subcategorias, proveedores, jurisdicciones, recientes };
+});
+
+export const opcionesRubros = cacheado("rubro-opciones", async () =>
+  consultar<{ categoria: string; subcategoria: string | null; procesos: number }>(
+    `SELECT categoria, subcategoria, count(*)::int AS procesos FROM analitica.proceso
+     WHERE categoria IS NOT NULL GROUP BY ROLLUP (categoria, subcategoria)
+     HAVING categoria IS NOT NULL AND (GROUPING(subcategoria) = 1 OR subcategoria IS NOT NULL)
+     ORDER BY categoria, subcategoria NULLS FIRST`,
+  ),
+);
+
+// ---------------------------------------------------------------------
+// Comparar jurisdicciones
+// ---------------------------------------------------------------------
+export const compararJurisdicciones = cacheado("comparar", async (nombres: string[]) => {
+  if (!nombres.length) return { anios: [], rubros: [], resumen: [] };
+  const lista = nombres.join("\u0001");
+  const en = `coalesce(jurisdiccion, '${SIN_JUR}') = ANY(string_to_array($1, chr(1)))`;
+  const [anios, rubros, resumen] = await Promise.all([
+    consultar<{ nombre: string; anio: number; monto: N }>(
+      `SELECT coalesce(jurisdiccion, '${SIN_JUR}') AS nombre, extract(year FROM fecha_adjudicacion)::int AS anio, ${MONTO_ARS} AS monto
+       FROM analitica.proceso WHERE ${en} AND fecha_adjudicacion IS NOT NULL GROUP BY 1, 2 ORDER BY 2, 1`,
+      [lista],
+    ),
+    consultar<{ nombre: string; rubro: string; monto: N; pct: N }>(
+      `WITH b AS (SELECT coalesce(jurisdiccion, '${SIN_JUR}') AS nombre, coalesce(categoria, '${SIN_CAT}') AS rubro,
+                         ${MONTO_ARS} AS monto
+                  FROM analitica.proceso WHERE ${en} AND fecha_adjudicacion IS NOT NULL GROUP BY 1, 2)
+       SELECT nombre, rubro, monto, round(100 * monto / nullif(sum(monto) OVER (PARTITION BY nombre), 0), 1) AS pct
+       FROM b ORDER BY nombre, monto DESC NULLS LAST`,
+      [lista],
+    ),
+    consultar<{ nombre: string; procesos: number; monto: N; unica: number; con_dato: number; excepcion: number; con_proc: number; unidades: number }>(
+      `SELECT coalesce(jurisdiccion, '${SIN_JUR}') AS nombre, count(*)::int AS procesos, ${MONTO_ARS} AS monto,
+              count(*) FILTER (WHERE unica_oferta)::int AS unica, count(*) FILTER (WHERE unica_oferta IS NOT NULL)::int AS con_dato,
+              count(*) FILTER (WHERE tipo_proc IN ('CME','CDI'))::int AS excepcion, count(*) FILTER (WHERE tipo_proc IS NOT NULL)::int AS con_proc,
+              count(DISTINCT organismo_id)::int AS unidades
+       FROM analitica.proceso WHERE ${en} GROUP BY 1`,
+      [lista],
+    ),
+  ]);
+  return { anios, rubros, resumen };
+});
+
+// ---------------------------------------------------------------------
 // Sitemap
 // ---------------------------------------------------------------------
 export const obtenerClavesSitemap = cacheado("sitemap", async () => {
@@ -771,7 +1026,11 @@ export const obtenerClavesSitemap = cacheado("sitemap", async () => {
     consultar<{ k: string; f: string | null }>(`SELECT cuit::text AS k, ultima::text AS f FROM analitica.proveedor`),
     consultar<{ k: string }>(`SELECT DISTINCT organismo_id AS k FROM analitica.proceso WHERE organismo_id IS NOT NULL`),
   ]);
-  return { procesos, proveedores, organismos };
+  const [jurisdicciones, rubros] = await Promise.all([
+    consultar<{ k: string }>(`SELECT DISTINCT jurisdiccion AS k FROM analitica.proceso WHERE jurisdiccion IS NOT NULL`),
+    consultar<{ k: string }>(`SELECT DISTINCT categoria AS k FROM analitica.proceso WHERE categoria IS NOT NULL`),
+  ]);
+  return { procesos, proveedores, organismos, jurisdicciones, rubros };
 });
 
 export type { Fila };

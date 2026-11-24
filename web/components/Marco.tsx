@@ -3,13 +3,14 @@ import type { ReactNode } from "react";
 import { obtenerCobertura } from "@/lib/datos";
 import { fecha, mesAnio } from "@/lib/formato";
 
-export type Seccion = "inicio" | "procesos" | "proveedores" | "organismos" | "senales" | "alertas" | "metodologia" | null;
+export type Seccion = "inicio" | "procesos" | "proveedores" | "organismos" | "rubros" | "senales" | "alertas" | "metodologia" | null;
 
 const NAV: [Exclude<Seccion, null>, string, string][] = [
   ["inicio", "Inicio", "/"],
   ["procesos", "Procesos", "/procesos"],
   ["proveedores", "Proveedores", "/proveedores"],
   ["organismos", "Organismos", "/organismos"],
+  ["rubros", "Qué se compra", "/que-se-compra"],
   ["senales", "Señales", "/senales"],
   ["alertas", "Alertas", "/alertas"],
   ["metodologia", "Metodología", "/metodologia"],
