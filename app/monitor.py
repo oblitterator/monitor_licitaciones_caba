@@ -693,9 +693,38 @@ def comparar():
 # ---------------------------------------------------------------------------
 # Calidad
 # ---------------------------------------------------------------------------
+def controles_plausibilidad():
+    st.subheader("Controles de plausibilidad")
+    cc = q("""SELECT codigo, severidad, descripcion, casos, casos_anterior, variacion, nuevos, corrido_en, muestra
+              FROM analitica.calidad_controles ORDER BY severidad, casos DESC NULLS LAST""")
+    if cc.empty or cc.casos.isna().all():
+        st.caption("Todavía no corrieron. Se corren al final de `actualizar` y `parsear`, o con `controles`.")
+        return
+    st.caption("Datos que, si el procesamiento estuviera bien, no deberían existir. «nuevos»: casos que no estaban "
+               "en la corrida anterior (lo primero que hay que mirar). Corrida: "
+               f"{pd.to_datetime(cc.corrido_en.max()):%d/%m/%Y %H:%M}.")
+    peor = cc[cc.variacion.fillna(0) > 0]
+    if not peor.empty:
+        st.warning("Empeoraron desde la corrida anterior: " + ", ".join(peor.codigo))
+    tabla(cc.drop(columns=["muestra", "corrido_en"]))
+    elegido = st.selectbox("Ver casos de", cc.codigo, index=None, placeholder="elegí un control")
+    if elegido:
+        fila = cc[cc.codigo == elegido].iloc[0]
+        m = pd.DataFrame(fila.muestra or [])
+        if m.empty:
+            st.caption("Sin casos.")
+        else:
+            ids = [int(c) for c in m.clave if str(c).isdigit()]
+            if ids:
+                urls = q("SELECT id_norma::text AS clave, url_norma FROM bo.norma WHERE id_norma = ANY(%s)", (ids,))
+                m = m.merge(urls, on="clave", how="left")
+            tabla(m)
+
+
 def calidad():
     st.title("Calidad de datos")
     datos_personales()
+    controles_plausibilidad()
     a, b = st.columns(2)
     with a:
         st.subheader("Documentos")

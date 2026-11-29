@@ -18,6 +18,7 @@ Comandos (todos idempotentes; se pueden re-ejecutar sin duplicar):
   ipc --csv f.csv               carga serie IPC (columnas: mes=AAAA-MM, indice)
   actualizar                    corrida diaria: boletines desde la última fecha + pdfs + parsear + resolver
   calidad                       muestra cobertura y calidad de la extracción
+  controles [--solo C1,C2]      corre los controles de plausibilidad y compara con la corrida anterior
   llm-enviar [--dry-run]        manda los actos de confianza media/baja a Claude Haiku (Batches API)
   llm-recolectar [--lote ID]    baja los resultados del batch, los verifica y los guarda en bo.acto_llm
 """
@@ -39,6 +40,7 @@ from .descarga import CONCURRENCIA_DEFECTO, CONCURRENCIA_MAXIMA, INTERVALO_DEFEC
 from .db import conectar, ejecucion, init_db
 from .fuentes import FUENTES, descargar, registrar_local
 from . import igj as igj_mod
+from .controles import correr_controles, foto_antes_de_parsear, imprimir_controles, imprimir_diferencias
 from .ingesta import (FALLAS_SEGUIDAS_MAX, ServidorCaido, cargar_boletines, clasificar, encolar_designaciones, parsear_designaciones,
                       parsear_documentos, procesar_pdfs)
 
@@ -109,6 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--limite-pdfs", type=int, default=2000)
     ac.add_argument("--concurrencia", type=_concurrencia, default=CONCURRENCIA_DEFECTO, help="descargas de PDF en paralelo")
     sub.add_parser("calidad")
+    co = sub.add_parser("controles", help="controles de plausibilidad (ctl.control) contra la corrida anterior")
+    co.add_argument("--solo", help="códigos de control separados por coma")
     de = sub.add_parser("descargar", help="baja una fuente externa a datos/ y la registra (url, fecha, sha256)")
     de.add_argument("fuente", choices=sorted(FUENTES))
     de.add_argument("--url", help="URL alternativa (las de datos.jus.gob.ar cambian con cada publicación)")
@@ -202,11 +206,17 @@ def main(argv: list[str] | None = None) -> int:
             ej.resumen.pop("fase", None)
 
         elif a.cmd == "parsear":
+            ej.fase("foto")
+            n_foto = foto_antes_de_parsear(conn, ej, todo=a.todo)
             ej.fase("parseo")
             parsear_documentos(conn, ej, todo=a.todo)
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM ref.resolver_cuit()")
             conn.commit()
+            if n_foto:
+                imprimir_diferencias(conn, ej.id)
+            ej.fase("controles")
+            imprimir_controles(correr_controles(conn, ej))
             ej.resumen.pop("fase", None)
 
         elif a.cmd == "descargar":
@@ -324,7 +334,13 @@ def main(argv: list[str] | None = None) -> int:
                 ej.sumar("pdf_cortado_por_caida")
             ej.fase("parseo_designaciones")
             parsear_designaciones(conn, ej)
+            ej.fase("controles")
+            imprimir_controles(correr_controles(conn, ej))
             ej.resumen.pop("fase", None)
+
+        elif a.cmd == "controles":
+            solo = [c.strip() for c in a.solo.split(",")] if a.solo else None
+            imprimir_controles(correr_controles(conn, ej, solo=solo))
 
         elif a.cmd == "calidad":
             with conn.cursor() as cur:
