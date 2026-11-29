@@ -8,7 +8,8 @@ from monitor_licitaciones.parser_actos import parsear_acto, clave_firma, a_numer
 _FIX = Path(__file__).parent / "fixtures"
 # actos.json: casos con los que se diseñaron las reglas.
 # actos_holdout*.json: muestras aleatorias posteriores (miden generalización; luego quedan como regresión).
-CASOS = [c for f in ("actos.json", "actos_holdout.json", "actos_holdout2.json", "actos_reales_v2.json")
+CASOS = [c for f in ("actos.json", "actos_holdout.json", "actos_holdout2.json", "actos_reales_v2.json",
+                                  "actos_adjudicatario.json")
          for c in json.loads((_FIX / f).read_text(encoding="utf-8"))]
 
 
