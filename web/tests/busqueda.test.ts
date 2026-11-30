@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aQuery, celdaCsv, consultaPagina, construirWhere, parsearFecha, parsearFiltros, parsearMonto, POR_PAGINA } from "@/lib/busqueda";
+import { aQuery, celdaCsv, consultaPagina, construirWhere, hayFiltros, parsearFecha, parsearFiltros, parsearMonto, POR_PAGINA } from "@/lib/busqueda";
 
 describe("parsearFiltros", () => {
   it("valores por defecto", () => {
@@ -97,5 +97,18 @@ describe("CSV", () => {
     expect(celdaCsv("-123.5")).toBe("-123.5");
     expect(celdaCsv(["a", "b"])).toBe("a|b");
     expect(celdaCsv(null)).toBe("");
+  });
+});
+
+describe("filtros de jurisdicción y rubro", () => {
+  it("viajan en la query y arman condiciones parametrizadas", () => {
+    const f = parsearFiltros({ jur: "Ministerio de Salud", cat: "Salud", sub: "Medicamentos" });
+    expect(aQuery(f)).toBe("jur=Ministerio+de+Salud&cat=Salud&sub=Medicamentos");
+    expect(hayFiltros(f)).toBe(true);
+    const { where, params } = construirWhere(f);
+    expect(where).toContain("b.jurisdiccion = $1");
+    expect(where).toContain("b.categoria = $2");
+    expect(where).toContain("b.subcategoria = $3");
+    expect(params).toEqual(["Ministerio de Salud", "Salud", "Medicamentos"]);
   });
 });

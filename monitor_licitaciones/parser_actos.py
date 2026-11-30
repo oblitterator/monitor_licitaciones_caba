@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
-PARSER_VERSION = "2.5.0"
+PARSER_VERSION = "2.6.0"
 
 # ---------------------------------------------------------------------------
 # Utilidades
@@ -186,6 +186,19 @@ _ETIQUETAS_TOTAL = [
     r"total\s+general",
     r"monto\s+adjudicado",
 ]
+
+_PRESUPUESTO = re.compile(r"presupuesto\s+oficial", re.I)
+
+
+def presupuesto_oficial(plano: str) -> tuple[Optional[float], Optional[str]]:
+    """Monto del 'Presupuesto oficial' de un llamado: la primera cifra con moneda en los 200
+    caracteres siguientes (suele venir en letras y entre paréntesis en números)."""
+    for m in _PRESUPUESTO.finditer(plano):
+        r = primer_monto_moneda(plano[m.end(): m.end() + 200])
+        if r is not None and monto_valido(r[0]):
+            return r
+    return None, None
+
 
 def monto_total(plano: str) -> tuple[Optional[float], Optional[str]]:
     for etiqueta in _ETIQUETAS_TOTAL:
@@ -780,7 +793,7 @@ class Acto:
     datos_paciente: bool = False          # el acto publica nombres de pacientes
     n_menciones_paciente: int = 0
     monto_total: Optional[float] = None
-    monto_origen: Optional[str] = None    # 'texto' | 'suma_firmas'
+    monto_origen: Optional[str] = None    # 'texto' | 'suma_firmas' | 'letras' | 'presupuesto_oficial'
     moneda: Optional[str] = None
     n_ofertas: Optional[int] = None
     unica_oferta: Optional[bool] = None
@@ -872,6 +885,10 @@ def parsear_acto(nombre: Optional[str], texto: Optional[str]) -> Acto:
                     a.monto_total, a.moneda = r
                     a.monto_origen = "texto"
                     break
+    if a.monto_total is None and a.etapa == "llamado":
+        # en el llamado el único monto que se publica es el presupuesto oficial (no es lo adjudicado)
+        a.monto_total, a.moneda = presupuesto_oficial(plano)
+        a.monto_origen = "presupuesto_oficial" if a.monto_total is not None else None
     a.n_ofertas = cantidad_ofertas(plano)
 
     firmas, hubo_lista = extraer_firmas(lineas, plano)
