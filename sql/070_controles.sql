@@ -182,7 +182,8 @@ WITH r AS (
 SELECT c.codigo, c.severidad, c.descripcion,
        ult.casos, ant.casos AS casos_anterior,
        ult.casos - ant.casos AS variacion,
-       (SELECT count(*) FROM unnest(ult.claves) x WHERE NOT x = ANY (coalesce(ant.claves, '{}'))) AS nuevos,
+       CASE WHEN ant.codigo IS NOT NULL
+            THEN (SELECT count(*) FROM unnest(ult.claves) x WHERE NOT x = ANY (ant.claves)) END AS nuevos,
        ult.corrido_en, ult.muestra
 FROM ctl.control c
 LEFT JOIN r ult ON ult.codigo = c.codigo AND ult.k = 1
