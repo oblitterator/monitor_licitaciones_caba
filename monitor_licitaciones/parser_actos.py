@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
-PARSER_VERSION = "2.6.0"
+PARSER_VERSION = "2.7.0"
 
 # ---------------------------------------------------------------------------
 # Utilidades
@@ -185,6 +185,8 @@ _ETIQUETAS_TOTAL = [
     r"monto\s+total",
     r"total\s+general",
     r"monto\s+adjudicado",
+    r"importe\s+total",
+    r"monto\s+anual",
 ]
 
 _PRESUPUESTO = re.compile(r"presupuesto\s+oficial", re.I)
@@ -331,6 +333,30 @@ _ETIQ_DESEST = re.compile(
     r"|se\s+desestima\w*\s+(?:lo\s+ofertado\s+por|la\s+oferta\s+de|las\s+ofertas\s+de))(?:\s+\w+mente)?\s*:?\s*(.*)$", re.I)
 _ETIQ_EMPRESA_EXPLICITA = re.compile(r"^nombre\s+de\s+la\s+empresa", re.I)
 
+_UT_FINAL = re.compile(r"\S.*\s-\s*U\.?\s?T\.?(?:E\.?)?\s*$", re.I)
+# "Documento Contractual: 413-8703-OC26 - Feas Electronica S.A" / "413-5192-oc25 - DROGUERÍA LUMA S.A. (reng. 3)"
+_DOC_CONTRACTUAL = re.compile(r"^(?:documento\s+contractual\s*:?\s*)?\d{2,5}\s*-\s*\d+\s*-\s*OC\d{2}\s*-?\s*(.*)$", re.I)
+_SOLO_DOC_CONTRACTUAL = re.compile(r"^documento\s+contractual\s*:?$", re.I)
+# encabezados del acto que no son nombres de firma
+_NO_ES_FIRMA = re.compile(
+    r"^(?:(?:contrataci[oó]n|compra|licitaci[oó]n)\s+(?:menor|directa|p[uú]blica|privada)\b"
+    r"|confirmaci[oó]n\s+de\s+oferta|documento\s+contractual|\d{2,5}\s*-\s*\d+\s*-\s*oc\d{2}"
+    r"|exp(?:ediente|te)?\.?\s+n|proceso\s+n)", re.I)
+
+
+def doc_contractual(l: str) -> Optional[tuple[str, Optional[float]]]:
+    """(nombre, monto) de una línea de orden de compra: '413-10310-OC25 -WM ARGENTINA S.A. (reng.3) $ 205.000,00'.
+    nombre '' si la línea trae solo el número. None si no es una línea de orden de compra."""
+    l = re.sub(r"^firmas?\s+adjudicadas?\s*:?\s*", "", l, flags=re.I)
+    md = _DOC_CONTRACTUAL.match(l)
+    if not md:
+        return None
+    resto = md.group(1)
+    nombre = re.split(r"\s*(?:\(|\$|\bARS\b)", resto, maxsplit=1)[0].strip(" -.")
+    m = _MONTO.search(resto)
+    monto = a_numero(m.group(1)) if m else None
+    return nombre, (monto if monto and monto_valido(monto) else None)
+
 _FIRMA_DOS_PUNTOS = re.compile(r"^(?P<nombre>.{2,100}?" + _SUFIJO + r")(?:\s*:\s*|\s+(?=(?:para|por)\b))(?P<resto>.*)$", re.I)
 
 _TITULOS_FIRMANTE = re.compile(r"^(director|gerent|subdirector|presidente|vicepresidente|subsecretari|secretari|jefe|jefa|coordinador|ministr|subgerent|titular|a/c|p/p)", re.I)
@@ -349,7 +375,7 @@ def parece_firma(l: str) -> bool:
         return False
     if not re.search(r"[A-Za-zÁÉÍÓÚÑ]{2}", l) or not (l[0].isupper() or l[0].isdigit()):
         return False
-    if _RENGLON.match(l) or _STOP.match(l) or _TITULOS_FIRMANTE.match(l):
+    if _RENGLON.match(l) or _STOP.match(l) or _TITULOS_FIRMANTE.match(l) or _NO_ES_FIRMA.match(l):
         return False
     if re.search(r"\bpesos\b|\$|https?:|www\.|\bDNI\b|\bD\.N\.I", l, re.I):
         return False
@@ -398,7 +424,13 @@ _CUIT_GUION = re.compile(r"(?:^|\s{2,}|^\d+(?:\.\d+)?\s+)([A-Za-zÁÉÍÓÚÑ][^
                          r"|\s*,?\s+C\.?\s?U\.?\s?I\.?\s?T\.?\s*(?:N\s*[°º])?\s*:?\s*)(\d{2}-?\d{8}-?\d)\b")
 
 
+_FIRMA_OFERENTE = re.compile(r"(a\s+la\s+firma\s*:?\s*)oferente\s*:", re.I)
+
+
 def _rol_por_contexto(previo: str) -> Optional[str]:
+    # "Adjudicase la contratación a la firma: Oferente: X (CUIT ...)": "Oferente:" es solo el rótulo
+    # del dato, no el rol (formato de Espacio Público e Higiene Urbana)
+    previo = _FIRMA_OFERENTE.sub(r"\1", previo)
     claves = [
         (r"desestimad|inadmisib|rechazad", "desestimada"),
         (r"adjudica|adjudicatari|proveedor|raz[oó]n social|a favor|recomienda", "ganadora"),
@@ -482,6 +514,24 @@ def extraer_firmas(lineas: list[str], plano: str) -> tuple[list[Firma], bool]:
             l = lineas[j]
             if _ETIQ_FIRMA.match(l) or _ETIQ_DESEST.match(l) or es_firmante(lineas, j):
                 break
+            l = re.sub(r"^oferente\s*:\s*", "", l, flags=re.I)       # rótulo, no rol
+            if not l or _SOLO_DOC_CONTRACTUAL.match(l):
+                j += 1
+                continue
+            dc = doc_contractual(l)
+            if dc is not None:
+                # orden de compra emitida a la adjudicataria: el nombre va después del número
+                if dc[0] and parece_firma(dc[0]):
+                    actual = Firma(limpiar_nombre(dc[0]), "ganadora", monto=dc[1])
+                    firmas.append(actual); en_bloque.append(actual)
+                j += 1
+                continue
+            if _UT_FINAL.search(l) and ":" not in l and "(CUIT" not in l.upper() and not _STOP.match(l):
+                # unión transitoria: "A S.A. - B S.A. - UT" es una sola adjudicataria
+                actual = Firma(limpiar_nombre(l), "ganadora")
+                firmas.append(actual); en_bloque.append(actual)
+                j += 1
+                continue
             if re.match(r"^(total|monto adjudicado|monto)\b", l, re.I):
                 # total por firma ("Total: $ 503.640") o monto por firma ("Monto adjudicado: ...")
                 es_total_general = re.match(r"^(total\s+(obra\s+|monto\s+)?(pre\s*-?\s*)?adjudica|monto\s+total|precio\s+total|total\s+general"
@@ -579,6 +629,19 @@ def extraer_firmas(lineas: list[str], plano: str) -> tuple[list[Firma], bool]:
         cand = limpiar_nombre(cand)
         if cand and parece_firma(cand):
             firmas.append(Firma(cand, "ganadora"))
+
+    # (e2) "Documento Contractual: 413-8703-OC26 - Feas Electronica S.A" (orden de compra a la adjudicataria)
+    for k, l in enumerate(lineas):
+        dc = doc_contractual(l)
+        if dc is None:
+            continue
+        nd, monto = dc
+        if not nd and k + 1 < len(lineas):            # "Documento contractual: 413-20207-OC23 -" / "Gases Comprimidos S.A."
+            sig = re.sub(r"^firma\s+adjudicada\s*:?\s*", "", lineas[k + 1], flags=re.I)
+            nd = sig if parece_firma(sig) else ""
+        cand = limpiar_nombre(nd)
+        if cand and parece_firma(cand):
+            firmas.append(Firma(cand, "ganadora", monto=monto))
 
     # (f) "fueron analizadas las ofertas de las firmas: A, B y C."
     m = re.search(
@@ -793,7 +856,7 @@ class Acto:
     datos_paciente: bool = False          # el acto publica nombres de pacientes
     n_menciones_paciente: int = 0
     monto_total: Optional[float] = None
-    monto_origen: Optional[str] = None    # 'texto' | 'suma_firmas' | 'letras' | 'presupuesto_oficial'
+    monto_origen: Optional[str] = None    # 'texto' | 'suma_firmas' | 'suma_renglones' | 'letras' | 'presupuesto_oficial'
     moneda: Optional[str] = None
     n_ofertas: Optional[int] = None
     unica_oferta: Optional[bool] = None
@@ -827,6 +890,30 @@ def revisar_montos(a: "Acto", plano: str, ganadoras: list[Firma]) -> None:
     for f in ganadoras:
         if f.monto and f.monto > a.monto_total * 1.05:
             f.monto = a.monto_total if len(ganadoras) == 1 else None
+
+
+_CABECERA_RENGLONES = re.compile(r"^reng\w*\s+cant\w*\b.*\btotal\b", re.I)
+
+
+def suma_tabla_renglones(lineas: list[str]) -> Optional[float]:
+    """Total de una tabla 'RENGLON CANTIDAD P. UNITARIO TOTAL $' / '1 1 $3.313.881,17 $3.313.881,17':
+    suma la última cifra de cada renglón. None si no hay tabla o algún renglón no se puede leer."""
+    for k, l in enumerate(lineas):
+        if not _CABECERA_RENGLONES.match(l):
+            continue
+        total, n = 0.0, 0
+        for r in lineas[k + 1:]:
+            if not re.match(r"^\d+(?:\.\d+)?\s", r):
+                break
+            montos = [a_numero(m.group(1)) for m in _MONTO.finditer(r)]
+            if not montos and re.search(r"desestim|desiert|fracas|anulad", r, re.I):
+                continue
+            if not montos or not montos[-1] or not monto_valido(montos[-1]):
+                return None
+            total += montos[-1]
+            n += 1
+        return round(total, 2) if n else None
+    return None
 
 
 def rol_final(rol: str, etapa: Optional[str]) -> str:
@@ -885,6 +972,12 @@ def parsear_acto(nombre: Optional[str], texto: Optional[str]) -> Acto:
                     a.monto_total, a.moneda = r
                     a.monto_origen = "texto"
                     break
+    if a.monto_total is None and a.etapa in ("adjudicacion", "preadjudicacion"):
+        suma = suma_tabla_renglones(lineas)
+        if suma is not None:
+            letras = montos_en_letras(plano)
+            if not letras or any(abs(w - int(suma)) <= 1 for w in letras):
+                a.monto_total, a.moneda, a.monto_origen = suma, "ARS", "suma_renglones"
     if a.monto_total is None and a.etapa == "llamado":
         # en el llamado el único monto que se publica es el presupuesto oficial (no es lo adjudicado)
         a.monto_total, a.moneda = presupuesto_oficial(plano)
